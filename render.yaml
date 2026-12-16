@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: tb-detection-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3.5-lightning:free
+      - key: ALLOWED_ORIGINS
+        sync: false
