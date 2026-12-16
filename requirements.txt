@@ -1,0 +1,5 @@
+-r backend/requirements.txt
+scikit-learn>=1.5.0
+matplotlib>=3.9.0
+tqdm>=4.66.0
+pytest>=8.3.0

@@ -1,0 +1,32 @@
+# Environment secrets
+.env
+.env.txt
+.env.local
+.env.*.local
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Raw datasets & caches (downloaded via script, not committed)
+model/data/
+data/
+*.zip
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+.vite/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
