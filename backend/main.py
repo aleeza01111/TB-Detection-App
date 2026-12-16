@@ -127,6 +127,22 @@ app.add_middleware(
 )
 
 
+@app.get("/")
+def root() -> Dict[str, Any]:
+    """Friendly root info route for the deployed FastAPI backend."""
+    return {
+        "service": "PneumoScan AI — TB Chest X-Ray Screening API",
+        "status": "ok",
+        "endpoints": {
+            "health": "/health",
+            "predict": "/predict",
+            "explain": "/explain",
+            "metrics": "/metrics",
+            "docs": "/docs",
+        },
+    }
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     """Return service readiness and model metadata without exposing secrets."""
