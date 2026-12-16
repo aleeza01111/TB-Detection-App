@@ -1,4 +1,4 @@
-"""OpenRouter LLM explanation service with deterministic medical-screening fallback."""
+"""LLM explanation service reading NVIDIA_API_KEY (or OPENROUTER_API_KEY) with fallback."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ logger = logging.getLogger(__name__)
 
 DISCLAIMER = "Screening aid only, not a medical diagnosis."
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 
 def _fallback_explanation(label: str, confidence: float) -> str:
-    """Return safe, plain-language screening guidance when OpenRouter is unavailable."""
+    """Return safe, plain-language screening guidance when the LLM API is unavailable."""
     pct = f"{confidence * 100:.1f}%"
     if label == "TB":
         return (
@@ -44,21 +45,45 @@ def _fallback_explanation(label: str, confidence: float) -> str:
     )
 
 
+def _resolve_api_config() -> Tuple[str, str, str]:
+    """Resolve (api_key, base_url, model_name) strictly from environment variables."""
+    api_key = (
+        os.getenv("NVIDIA_API_KEY", "").strip()
+        or os.getenv("OPENROUTER_API_KEY", "").strip()
+    )
+    model_name = (
+        os.getenv("NVIDIA_MODEL", "").strip() or "nvidia/nemotron-3.5-lightning:free"
+    )
+    base_url = os.getenv("LLM_BASE_URL", "").strip()
+    if not base_url:
+        base_url = (
+            NVIDIA_NIM_BASE_URL
+            if api_key.startswith("nvapi-")
+            else OPENROUTER_BASE_URL
+        )
+    return api_key, base_url, model_name
+
+
 def generate_explanation(
     label: str,
     confidence: float,
     tb_probability: float,
 ) -> Tuple[str, str, str]:
-    """Generate a plain-language explanation and next-step advice via OpenRouter.
+    """Generate a plain-language explanation and next-step advice.
 
     Returns:
-        (explanation_text, source, model_used) where source is 'openrouter' or 'fallback'.
+        (explanation_text, source, model_used) where source is 'openrouter',
+        'nvidia', or 'fallback'.
     """
-    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    model_name = os.getenv("NVIDIA_MODEL", "").strip() or "nvidia/nemotron-3.5-lightning:free"
+    api_key, base_url, model_name = _resolve_api_config()
+    placeholder_keys = {
+        "your_openrouter_api_key_here",
+        "your_nvidia_api_key_here",
+        "your_api_key_placeholder",
+    }
 
-    if not api_key or api_key == "your_openrouter_api_key_here":
-        logger.warning("OPENROUTER_API_KEY missing; using fallback explanation.")
+    if not api_key or api_key in placeholder_keys:
+        logger.warning("NVIDIA_API_KEY / OPENROUTER_API_KEY missing; using fallback explanation.")
         return _fallback_explanation(label, confidence), "fallback", model_name
 
     system_prompt = (
@@ -79,9 +104,11 @@ def generate_explanation(
         f"Provide a plain-language explanation and clear next-step advice."
     )
 
+    provider_tag = "nvidia" if "nvidia.com" in base_url else "openrouter"
+
     try:
         client = OpenAI(
-            base_url=OPENROUTER_BASE_URL,
+            base_url=base_url,
             api_key=api_key,
             timeout=25.0,
         )
@@ -112,8 +139,8 @@ def generate_explanation(
             )
         content = (completion.choices[0].message.content or "").strip()
         if not content:
-            raise ValueError("Empty completion returned by OpenRouter.")
-        return content, "openrouter", model_name
+            raise ValueError("Empty completion returned by LLM API.")
+        return content, provider_tag, model_name
     except Exception as exc:
-        logger.warning("OpenRouter call failed (%s); returning fallback explanation.", exc)
+        logger.warning("LLM API call failed (%s); returning fallback explanation.", exc)
         return _fallback_explanation(label, confidence), "fallback", model_name

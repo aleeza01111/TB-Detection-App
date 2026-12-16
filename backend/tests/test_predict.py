@@ -1,8 +1,9 @@
-"""Automated tests for FastAPI /health and /predict endpoints."""
+"""Automated tests for FastAPI /health, /predict, and /explain endpoints (ONNX Runtime)."""
 
 from __future__ import annotations
 
 import io
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -39,6 +40,7 @@ def test_health_endpoint(client: TestClient) -> None:
     assert data["status"] == "ok"
     assert data["model_loaded"] is True
     assert data["arch"] == "mobilenet_v2"
+    assert data["runtime"] == "onnxruntime"
 
 
 def test_predict_valid_image_with_fallback(client: TestClient) -> None:
@@ -58,6 +60,18 @@ def test_predict_valid_image_with_fallback(client: TestClient) -> None:
     assert isinstance(data["explanation"], str) and len(data["explanation"]) > 20
     assert data["explanation_source"] == "fallback"
     assert data["disclaimer"] == "Screening aid only, not a medical diagnosis."
+
+
+def test_explain_endpoint_reads_nvidia_api_key_and_falls_back(client: TestClient) -> None:
+    with patch.dict(os.environ, {"NVIDIA_API_KEY": "", "OPENROUTER_API_KEY": ""}, clear=False):
+        resp = client.post(
+            "/explain",
+            json={"label": "TB", "confidence": 0.91, "tb_probability": 0.91},
+        )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["explanation_source"] == "fallback"
+    assert "Screening aid only" in data["disclaimer"]
 
 
 def test_predict_rejects_invalid_extension(client: TestClient) -> None:

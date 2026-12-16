@@ -1,4 +1,4 @@
-"""FastAPI backend for Tuberculosis Chest X-Ray Screening with Grad-CAM and OpenRouter."""
+"""FastAPI backend for Tuberculosis Chest X-Ray Screening (ONNX Runtime + Serverless ready)."""
 
 from __future__ import annotations
 
@@ -7,34 +7,32 @@ import json
 import logging
 import os
 import sys
-import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Literal
 
 BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-import torch
 import numpy as np
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, Field
 
-from gradcam import GradCAM, render_gradcam_overlay
+from gradcam import compute_cam_from_features, render_gradcam_overlay
 from llm_service import DISCLAIMER, generate_explanation
-from model_loader import load_tb_checkpoint
+from model_loader import load_tb_onnx, preprocess_image
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("tb-backend")
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(ROOT_DIR / ".env")
+ROOT_DIR = BACKEND_DIR.parent
+if (ROOT_DIR / ".env").exists():
+    load_dotenv(ROOT_DIR / ".env")
 
-DEFAULT_MODEL_PATH = ROOT_DIR / "model" / "tb_model.pth"
-DEFAULT_METRICS_PATH = ROOT_DIR / "model" / "metrics.json"
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_CONTENT_TYPES = {
@@ -42,59 +40,64 @@ ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
     "image/webp",
-    "application/octet-stream",  # some clients/curl omit MIME type
+    "application/octet-stream",
 }
 
 
-def _parse_allowed_origins() -> list[str]:
-    raw = os.getenv("ALLOWED_ORIGINS", "*").strip()
-    if not raw or raw == "*":
-        return ["*"]
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+class ExplainRequest(BaseModel):
+    label: Literal["Normal", "TB"]
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    tb_probability: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
-def _resolve_model_path() -> Path:
-    env_path = os.getenv("MODEL_PATH", "").strip()
-    if not env_path:
-        return DEFAULT_MODEL_PATH
-    p = Path(env_path)
-    if not p.is_absolute():
-        p = (Path(__file__).resolve().parent / p).resolve()
-    return p
+def _resolve_backend_asset(env_key: str, candidates: list[Path]) -> Path:
+    env_val = os.getenv(env_key, "").strip()
+    if env_val:
+        p = Path(env_val)
+        return p if p.is_absolute() else (BACKEND_DIR / p).resolve()
+    for c in candidates:
+        if c.exists():
+            return c
+    return candidates[0]
 
 
 class ModelRuntime:
-    """Thread-safe container holding the loaded PyTorch model and Grad-CAM."""
+    """Container holding the loaded ONNX Runtime session and CAM linear weights."""
 
     def __init__(self) -> None:
-        self.model: torch.nn.Module | None = None
-        self.gradcam: GradCAM | None = None
-        self.transform = None
+        self.session = None
+        self.classifier_weights: np.ndarray | None = None
         self.meta: Dict[str, Any] = {}
-        self.lock = threading.Lock()
         self.load_error: str | None = None
 
     def load(self) -> None:
-        model_path = _resolve_model_path()
+        model_path = _resolve_backend_asset(
+            "MODEL_PATH",
+            [BACKEND_DIR / "tb_model.onnx", ROOT_DIR / "model" / "tb_model.onnx"],
+        )
+        meta_path = _resolve_backend_asset(
+            "MODEL_META_PATH",
+            [BACKEND_DIR / "model_meta.json", ROOT_DIR / "model" / "tb_model_meta.json"],
+        )
         try:
-            model, target_layer, transform, meta = load_tb_checkpoint(
-                model_path, device=torch.device("cpu")
-            )
-            self.model = model
-            self.gradcam = GradCAM(model, target_layer)
-            self.transform = transform
+            session, weights, meta = load_tb_onnx(model_path, meta_path)
+            self.session = session
+            self.classifier_weights = weights
             self.meta = meta
             self.load_error = None
-            logger.info("Loaded TB model from %s (%s)", model_path, meta)
+            logger.info("Loaded ONNX TB model from %s (%s)", model_path, meta)
         except Exception as exc:
             self.load_error = str(exc)
-            logger.error("Failed to load TB model: %s", exc)
+            logger.error("Failed to load ONNX TB model: %s", exc)
+
+    def ensure_loaded(self) -> None:
+        """Lazy-load on cold serverless invocation if ASGI lifespan did not run."""
+        if self.session is None:
+            self.load()
 
     def unload(self) -> None:
-        if self.gradcam is not None:
-            self.gradcam.remove_hooks()
-            self.gradcam = None
-        self.model = None
+        self.session = None
+        self.classifier_weights = None
 
 
 runtime = ModelRuntime()
@@ -109,16 +112,16 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="TB Chest X-Ray Screening API",
-    version="1.0.0",
-    description="Binary TB chest X-ray screening with Grad-CAM and OpenRouter explanation.",
+    version="2.0.0",
+    description="ONNX Runtime TB chest X-ray screening with backward-free CAM and AI explanation.",
     lifespan=lifespan,
 )
 
-origins = _parse_allowed_origins()
+# Allow all origins as required for decoupled frontend/backend Vercel deployment
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=False if origins == ["*"] else True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -127,12 +130,14 @@ app.add_middleware(
 @app.get("/health")
 def health() -> Dict[str, Any]:
     """Return service readiness and model metadata without exposing secrets."""
+    runtime.ensure_loaded()
     return {
-        "status": "ok" if runtime.model is not None else "degraded",
-        "model_loaded": runtime.model is not None,
+        "status": "ok" if runtime.session is not None else "degraded",
+        "model_loaded": runtime.session is not None,
         "arch": runtime.meta.get("arch"),
         "image_size": runtime.meta.get("image_size"),
         "device": "cpu",
+        "runtime": runtime.meta.get("runtime", "onnxruntime"),
         "error": runtime.load_error,
     }
 
@@ -140,19 +145,45 @@ def health() -> Dict[str, Any]:
 @app.get("/metrics")
 def model_metrics() -> Dict[str, Any]:
     """Expose saved evaluation metrics from training."""
-    if not DEFAULT_METRICS_PATH.exists():
+    metrics_path = _resolve_backend_asset(
+        "METRICS_PATH",
+        [BACKEND_DIR / "metrics.json", ROOT_DIR / "model" / "metrics.json"],
+    )
+    if not metrics_path.exists():
         raise HTTPException(status_code=404, detail="metrics.json not found.")
-    with open(DEFAULT_METRICS_PATH, "r", encoding="utf-8") as f:
+    with open(metrics_path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+@app.post("/explain")
+def explain(payload: ExplainRequest) -> Dict[str, Any]:
+    """Generate a plain-language explanation for a screening result."""
+    tb_prob = (
+        payload.tb_probability
+        if payload.tb_probability is not None
+        else (payload.confidence if payload.label == "TB" else 1.0 - payload.confidence)
+    )
+    explanation, explanation_source, model_used = generate_explanation(
+        label=payload.label,
+        confidence=payload.confidence,
+        tb_probability=tb_prob,
+    )
+    return {
+        "explanation": explanation,
+        "explanation_source": explanation_source,
+        "model_used": model_used,
+        "disclaimer": DISCLAIMER,
+    }
 
 
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """Run TB classification, Grad-CAM generation, and AI explanation on an uploaded X-ray."""
-    if runtime.model is None or runtime.gradcam is None or runtime.transform is None:
+    """Run TB classification, backward-free CAM generation, and AI explanation on an X-ray."""
+    runtime.ensure_loaded()
+    if runtime.session is None or runtime.classifier_weights is None:
         raise HTTPException(
             status_code=503,
-            detail="Model is not loaded yet. Please ensure /model/tb_model.pth exists.",
+            detail="ONNX model is not loaded. Ensure tb_model.onnx and model_meta.json exist.",
         )
 
     filename = (file.filename or "").lower()
@@ -199,12 +230,26 @@ async def predict(file: UploadFile = File(...)) -> Dict[str, Any]:
         ) from exc
 
     try:
-        input_tensor = runtime.transform(rgb_image).unsqueeze(0)
+        input_tensor = preprocess_image(
+            rgb_image,
+            image_size=int(runtime.meta.get("image_size", 192)),
+            mean=runtime.meta.get("mean"),
+            std=runtime.meta.get("std"),
+        )
+        logit_out, feature_maps = runtime.session.run(
+            ["logit", "feature_maps"],
+            {"input": input_tensor},
+        )
+        logit_val = float(np.asarray(logit_out).squeeze())
+        prob_tb = float(1.0 / (1.0 + np.exp(-logit_val)))
 
         threshold = float(runtime.meta.get("threshold", 0.5))
-
-        with runtime.lock:
-            prob_tb, cam_2d = runtime.gradcam.generate(input_tensor, threshold=threshold)
+        cam_2d = compute_cam_from_features(
+            feature_maps=feature_maps,
+            classifier_weights=runtime.classifier_weights,
+            prob_tb=prob_tb,
+            threshold=threshold,
+        )
 
         is_tb = prob_tb >= threshold
         label = "TB" if is_tb else "Normal"
