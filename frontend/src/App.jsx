@@ -154,10 +154,18 @@ export default function App() {
       setResult(data);
       setBackendStatus("ready");
     } catch (err) {
-      setError(
-        err.message ||
-          "Could not reach the screening backend. Check that the API server is running."
-      );
+      const msg = err?.message || "";
+      if (msg === "Failed to fetch" || err instanceof TypeError) {
+        setBackendStatus("offline");
+        setError(
+          `Cannot reach the screening backend at ${API_BASE_URL}. Confirm the FastAPI server is running on port 8000.`
+        );
+      } else {
+        setError(
+          msg ||
+            "Could not reach the screening backend. Check that the API server is running."
+        );
+      }
     } finally {
       setLoading(false);
     }

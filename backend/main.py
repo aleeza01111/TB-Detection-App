@@ -17,6 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import torch
+import numpy as np
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -181,30 +182,48 @@ async def predict(file: UploadFile = File(...)) -> Dict[str, Any]:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.verify()
         with Image.open(io.BytesIO(raw_bytes)) as img:
-            rgb_image = img.convert("RGB")
+            if img.mode in {"I;16", "I;16L", "I;16B", "I", "F"}:
+                arr = np.asarray(img, dtype=np.float32)
+                arr_min, arr_max = float(arr.min()), float(arr.max())
+                if arr_max > arr_min:
+                    arr = (arr - arr_min) / (arr_max - arr_min) * 255.0
+                else:
+                    arr = np.zeros_like(arr)
+                rgb_image = Image.fromarray(arr.astype(np.uint8), mode="L").convert("RGB")
+            else:
+                rgb_image = img.convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid or corrupted image file: {exc}",
         ) from exc
 
-    input_tensor = runtime.transform(rgb_image).unsqueeze(0)
+    try:
+        input_tensor = runtime.transform(rgb_image).unsqueeze(0)
 
-    threshold = float(runtime.meta.get("threshold", 0.5))
+        threshold = float(runtime.meta.get("threshold", 0.5))
 
-    with runtime.lock:
-        prob_tb, cam_2d = runtime.gradcam.generate(input_tensor, threshold=threshold)
+        with runtime.lock:
+            prob_tb, cam_2d = runtime.gradcam.generate(input_tensor, threshold=threshold)
 
-    is_tb = prob_tb >= threshold
-    label = "TB" if is_tb else "Normal"
-    confidence = prob_tb if is_tb else (1.0 - prob_tb)
+        is_tb = prob_tb >= threshold
+        label = "TB" if is_tb else "Normal"
+        confidence = prob_tb if is_tb else (1.0 - prob_tb)
 
-    gradcam_uri = render_gradcam_overlay(rgb_image, cam_2d)
-    explanation, explanation_source, model_used = generate_explanation(
-        label=label,
-        confidence=confidence,
-        tb_probability=prob_tb,
-    )
+        gradcam_uri = render_gradcam_overlay(rgb_image, cam_2d)
+        explanation, explanation_source, model_used = generate_explanation(
+            label=label,
+            confidence=confidence,
+            tb_probability=prob_tb,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unhandled error during /predict")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Screening inference failed: {exc}",
+        ) from exc
 
     return {
         "label": label,
