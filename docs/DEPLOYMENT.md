@@ -1,45 +1,46 @@
-# Deployment Guide (Vercel + Render / Hugging Face Spaces)
+# Deployment Guide (Vercel Frontend + Vercel Python Serverless Backend)
 
-This project is structured for split deployment:
-- **Frontend (`/frontend`)** → **Vercel** (static React + Vite build)
-- **Backend (`/backend` + `/model/tb_model.pth`)** → **Render** or **Hugging Face Spaces** (Docker)
+This project is structured as two separate Vercel projects (or Vercel Frontend + Docker Backend on Render / Hugging Face Spaces):
 
 ---
 
-## 1. Backend Deployment
+## 1. Backend Deployment on Vercel (Python Serverless — Hobby Plan)
 
-### Option A: Render (Docker Web Service)
-1. Push the repository to GitHub (make sure `model/tb_model.pth` and `model/metrics.json` are committed, and `.env` is **never** committed).
-2. In Render, click **New + → Web Service** (or **New + → Blueprint** using the root `render.yaml`).
-3. Configure:
-   - **Runtime**: `Docker`
-   - **Dockerfile Path**: `./backend/Dockerfile`
-   - **Docker Context**: `.` (repository root so `backend/` and `model/` are copied)
-   - **Health Check Path**: `/health`
-4. Set Environment Variables on Render:
-   - `OPENROUTER_API_KEY` = your OpenRouter API key
-   - `NVIDIA_MODEL` = `nvidia/nemotron-3.5-lightning:free`
-   - `ALLOWED_ORIGINS` = `https://your-vercel-app.vercel.app` (or comma-separated origins)
-5. Deploy and copy your Render service URL (e.g., `https://tb-detection-api.onrender.com`).
+The backend uses **ONNX Runtime + NumPy + Pillow** only (no PyTorch/Torchvision) with a self-contained `8.46 MB` ONNX model (`backend/tb_model.onnx`) and backward-free CAM (`backend/model_meta.json`), keeping the entire Python serverless bundle well under Vercel's **500 MB** Hobby plan limit.
 
-### Option B: Hugging Face Spaces (Docker Space)
-1. Create a new Space on Hugging Face with **SDK: Docker** (blank template).
-2. Copy or push `backend/`, `model/tb_model.pth`, `model/metrics.json`, and rename/place `backend/Dockerfile` as the root `Dockerfile` (note: HF Spaces expects `Dockerfile` at the Space root, listening on port `7860`, which `backend/Dockerfile` already defaults to via `PORT=7860`).
-3. In Space **Settings → Variables and secrets**, add:
-   - Secret `OPENROUTER_API_KEY` = your OpenRouter API key
-   - Variable `NVIDIA_MODEL` = `nvidia/nemotron-3.5-lightning:free`
-   - Variable `ALLOWED_ORIGINS` = `https://your-vercel-app.vercel.app`
-4. Copy your Space direct URL (e.g., `https://your-user-tb-detection-api.hf.space`).
+### Exact Vercel Project Settings (Backend)
+1. In Vercel, click **Add New → Project** and import `aleeza01111/tb-detection-app`.
+2. **Project Name**: e.g. `tb-detection-api`
+3. **Root Directory**: `backend`
+4. **Framework Preset**: `FastAPI` (or `Other` — Vercel auto-detects `backend/vercel.json` + `backend/api/index.py`)
+5. **Build Command**: *(leave blank / default)*
+6. **Output Directory**: *(leave blank / default)*
+7. **Install Command**: *(leave blank / default; installs `backend/requirements.txt`)*
+8. **Environment Variables**:
+   - `NVIDIA_API_KEY` = `<your OpenRouter or NVIDIA API key>` (if it starts with `nvapi-`, `integrate.api.nvidia.com/v1` is used automatically; otherwise `openrouter.ai/api/v1` is used)
+   - `NVIDIA_MODEL` = `nvidia/nemotron-3.5-lightning:free` (or your chosen NVIDIA NIM / OpenRouter model ID)
+9. Click **Deploy** and copy the deployed backend URL (e.g., `https://tb-detection-api.vercel.app`).
+10. Verify `https://<your-backend>.vercel.app/health` returns `{"status":"ok","model_loaded":true,"runtime":"onnxruntime",...}`.
+
+> **Note on Vercel Hobby Payload Limit:** Vercel serverless functions enforce a 4.5 MB request body limit. Standard chest X-ray PNG/JPG uploads under ~4 MB work directly; larger 4000×4000 scans should be resized before upload.
 
 ---
 
-## 2. Frontend Deployment (Vercel)
-1. In Vercel, click **Add New → Project** and import your GitHub repo.
-2. Configure:
-   - **Root Directory**: `frontend`
-   - **Framework Preset**: `Vite`
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-3. Set Environment Variables on Vercel:
-   - `VITE_API_URL` = your deployed backend URL (e.g., `https://tb-detection-api.onrender.com`, with **no trailing slash**)
-4. Deploy. Update `ALLOWED_ORIGINS` on your backend host to match your exact Vercel production URL if restricting CORS.
+## 2. Frontend Deployment on Vercel
+
+1. In Vercel, click **Add New → Project** and import `aleeza01111/tb-detection-app` again as a second project.
+2. **Project Name**: e.g. `tb-detection-app`
+3. **Root Directory**: `frontend`
+4. **Framework Preset**: `Vite`
+5. **Build Command**: `npm run build`
+6. **Output Directory**: `dist`
+7. **Environment Variables**:
+   - `VITE_API_URL` = `https://<your-backend-vercel-url>` (with **no trailing slash**, e.g. `https://tb-detection-api.vercel.app`)
+8. Click **Deploy**. CORS on the backend allows all origins (`*`).
+
+---
+
+## 3. Alternative Backend Hosting (Render / Hugging Face Spaces Docker)
+If you prefer container hosting without Vercel's 4.5 MB request-body limit, `backend/Dockerfile` and `render.yaml` deploy the same lightweight ONNX Runtime FastAPI server:
+- **Render**: New Blueprint (`render.yaml`) or Docker Web Service (`Dockerfile Path: ./backend/Dockerfile`, `Docker Context: .`), set `NVIDIA_API_KEY` and `NVIDIA_MODEL`.
+- **Hugging Face Spaces**: Docker Space on port `7860` with `backend/` files and `NVIDIA_API_KEY` + `NVIDIA_MODEL` secrets.

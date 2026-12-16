@@ -3,9 +3,9 @@
 > **Disclaimer:** **Screening aid only, not a medical diagnosis.** Always consult a qualified radiologist or physician and confirm findings with standard clinical and microbiological testing (such as sputum AFB microscopy or GeneXpert MTB/RIF).
 
 An end-to-end full-stack & machine learning web application for pulmonary tuberculosis screening from chest X-rays. Users upload a chest radiograph and receive:
-- **Binary Classification (`Normal` / `TB`)** & confidence score from a PyTorch **MobileNetV2** model fine-tuned on CPU
-- **Grad-CAM Heatmap Overlay** highlighting image regions driving the model's prediction
-- **Plain-Language AI Explanation & Next-Step Advice** generated via **OpenRouter** (`NVIDIA_MODEL`, e.g., `nvidia/nemotron-3.5-lightning:free`) with automatic clinical fallback guidance
+- **Binary Classification (`Normal` / `TB`)** & confidence score from a PyTorch-trained **MobileNetV2** exported to **ONNX Runtime** (`8.46 MB`, zero PyTorch needed at inference time)
+- **Grad-CAM / Backward-Free CAM Heatmap Overlay** computed directly from ONNX conv feature maps + final linear weights
+- **Plain-Language AI Explanation & Next-Step Advice** generated via `NVIDIA_MODEL` (`nvidia/nemotron-3.5-lightning:free`) using `NVIDIA_API_KEY` (OpenRouter or NVIDIA NIM) with automatic clinical fallback guidance
 - **Interactive 3D Lung Visualization** built with **Three.js / React Three Fiber** that rotates/zooms and reacts to the screening prediction (green for Normal, red tint for TB detected)
 
 ---
@@ -14,19 +14,25 @@ An end-to-end full-stack & machine learning web application for pulmonary tuberc
 
 ```text
 tb-detection-app/
-├── backend/                # FastAPI service (/predict, /health, /metrics), Grad-CAM, OpenRouter
-│   ├── tests/              # Automated pytest suite for /health and /predict
-│   ├── Dockerfile          # CPU-slim container for Render / Hugging Face Spaces
-│   └── requirements.txt
+├── backend/                # FastAPI service (/health, /predict, /explain, /metrics) on ONNX Runtime
+│   ├── api/index.py        # Vercel Python serverless entrypoint
+│   ├── tests/              # Automated pytest suite for /health, /predict, /explain
+│   ├── tb_model.onnx       # Self-contained exported ONNX model (8.46 MB)
+│   ├── model_meta.json     # CAM linear weights & preprocessing metadata
+│   ├── vercel.json         # Vercel serverless rewrites
+│   ├── Dockerfile          # Lightweight ONNX container for Render / HF Spaces
+│   └── requirements.txt    # onnxruntime + numpy + pillow + fastapi (no torch)
 ├── frontend/               # React (Vite) + Tailwind CSS + Three.js / React Three Fiber UI
 │   ├── src/components/     # Interactive 3D lung anatomy component (Lungs3D.jsx)
 │   ├── vercel.json         # Vercel SPA rewrite configuration
 │   └── package.json
-├── model/                  # Dataset downloader, CPU training script, weights, metrics, plots
+├── model/                  # Dataset downloader, CPU training script, ONNX exporter, metrics, plots
 │   ├── samples/            # Held-out test sample X-rays for verification
 │   ├── download_dataset.py
 │   ├── train.py
-│   ├── tb_model.pth        # Trained MobileNetV2 weights (~8.7 MB)
+│   ├── export_onnx.py      # Exports tb_model.pth -> ONNX + verifies CAM equivalence
+│   ├── tb_model.pth        # Trained PyTorch weights (8.71 MB)
+│   ├── tb_model.onnx       # Exported ONNX weights (8.46 MB)
 │   ├── metrics.json        # Honest test-set evaluation metrics
 │   └── evaluation_plots.png
 ├── docs/                   # Screenshots and deployment documentation
@@ -151,6 +157,7 @@ The interactive 3D lung anatomy in [`frontend/src/components/Lungs3D.jsx`](front
 ---
 
 ## Deployment
-See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for step-by-step instructions and environment variables for deploying:
-- **Frontend** on **Vercel** (`frontend/vercel.json`, `VITE_API_URL`)
-- **Backend** on **Render** (`render.yaml`, `backend/Dockerfile`) or **Hugging Face Spaces** (`backend/Dockerfile`)
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for exact Vercel project settings and environment variables:
+- **Backend** on **Vercel Python Serverless** (`Root Directory: backend`, `backend/vercel.json`, `backend/api/index.py`, `NVIDIA_API_KEY`, `NVIDIA_MODEL` — ONNX Runtime bundle well under 500 MB)
+- **Frontend** on **Vercel** (`Root Directory: frontend`, `frontend/vercel.json`, `VITE_API_URL`)
+- **Alternative Container Backend**: Render (`render.yaml`, `backend/Dockerfile`) or Hugging Face Spaces (`backend/Dockerfile`)
