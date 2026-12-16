@@ -14,7 +14,8 @@ import {
 import Lungs3D from "./components/Lungs3D.jsx";
 
 const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || "http://localhost:8000"
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? "/api" : "http://localhost:8000")
 ).replace(/\/+$/, "");
 
 const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024;

@@ -1,0 +1,16 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+frontend/node_modules/
+frontend/dist/
+model/data/
+model/tb_model.pth
+model/tb_model.onnx
+model/tb_model_meta.json
+backend/tests/
+backend/Dockerfile
+docs/
