@@ -31,13 +31,11 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-BACKEND_DIR = ROOT_DIR / "backend"
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
-
-from model_loader import DEFAULT_MEAN, DEFAULT_STD, build_eval_transform, build_mobilenet_v2
-
 MODEL_DIR = Path(__file__).resolve().parent
+if str(MODEL_DIR) not in sys.path:
+    sys.path.insert(0, str(MODEL_DIR))
+
+from arch import DEFAULT_MEAN, DEFAULT_STD, build_eval_transform, build_mobilenet_v2
 DATA_DIR = MODEL_DIR / "data" / "processed"
 MANIFEST_PATH = MODEL_DIR / "data" / "dataset_manifest.json"
 WEIGHTS_PATH = MODEL_DIR / "tb_model.pth"
